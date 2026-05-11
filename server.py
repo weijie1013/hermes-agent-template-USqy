@@ -864,6 +864,54 @@ async def _proxy_to_dashboard(request: Request) -> Response:
     )
 
 
+async def route_gbrain_mcp(request: Request) -> Response:
+    """Forward /mcp to the local gbrain HTTP MCP server on 127.0.0.1:8787.
+
+    gbrain enforces its own Bearer token (sha256 hash in access_tokens table),
+    so we deliberately bypass the Hermes setup-wizard auth here. The token
+    travels through this proxy unchanged in the Authorization header.
+    """
+    client = get_http_client()
+    target = "http://127.0.0.1:8787/mcp"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    req_headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in HOP_BY_HOP
+    }
+    body = await request.body()
+    try:
+        upstream = await client.request(
+            request.method,
+            target,
+            headers=req_headers,
+            content=body,
+        )
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return Response(
+            content=b'{"error":"gbrain MCP server not running on 127.0.0.1:8787"}',
+            status_code=503,
+            media_type="application/json",
+        )
+    except httpx.RequestError as e:
+        print(f"[gbrain-proxy] error: {e}", flush=True)
+        return Response(
+            content=b'{"error":"gbrain proxy error"}',
+            status_code=502,
+            media_type="application/json",
+        )
+    resp_headers = {
+        k: v for k, v in upstream.headers.items()
+        if k.lower() not in HOP_BY_HOP
+        and k.lower() not in ("content-encoding", "content-length")
+    }
+    return Response(
+        content=upstream.content,
+        status_code=upstream.status_code,
+        headers=resp_headers,
+    )
+
+
 async def route_root(request: Request) -> Response:
     """GET /: first-visit smart redirect, otherwise proxy to the dashboard.
 
@@ -1103,6 +1151,11 @@ routes = [
     WebSocketRoute("/api/pty",                  ws_proxy),
     WebSocketRoute("/api/ws",                   ws_proxy),
     WebSocketRoute("/api/events",               ws_proxy),
+
+    # gbrain MCP HTTP server runs on 127.0.0.1:8787 inside the container
+    # (started in background by start.sh). Forward /mcp requests to it so the
+    # external Railway domain serves both Hermes dashboard AND gbrain.
+    Route("/mcp",                               route_gbrain_mcp,    methods=["GET", "POST", "OPTIONS", "DELETE"]),
 
     # Root: redirect to /setup if unconfigured, otherwise proxy the dashboard.
     Route("/",                                  route_root,          methods=ANY_METHOD),

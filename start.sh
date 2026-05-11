@@ -25,4 +25,25 @@ fi
 # container), so removing the file unconditionally is safe.
 rm -f /data/.hermes/gateway.pid
 
+# ── Start gbrain MCP server on 127.0.0.1:8787 ────────────────────────────────
+# server.py reverse-proxies /mcp to this. Without it, the public /mcp returns
+# 503 instead of serving the gbrain knowledge graph.
+# Requires: bun + gbrain installed under /data/.bun (volume setup, persists)
+#           /data/.env.gbrain with GBRAIN_DATABASE_URL + provider API keys.
+if [ -x /data/.bun/bin/bun ] && [ -f /data/.bun/install/global/node_modules/gbrain/src/cli.ts ]; then
+  mkdir -p /data/.gbrain
+  if [ -f /data/.env.gbrain ]; then
+    set -a
+    . /data/.env.gbrain
+    set +a
+  fi
+  export PATH="/data/.bun/bin:$PATH"
+  nohup /data/.bun/bin/bun /data/.bun/install/global/node_modules/gbrain/src/cli.ts \
+    serve --http --port 8787 \
+    > /data/.gbrain/mcp-server.log 2>&1 &
+  echo "[start.sh] gbrain MCP server launched on 127.0.0.1:8787 (pid $!)"
+else
+  echo "[start.sh] gbrain CLI not found at /data/.bun — skipping MCP server."
+fi
+
 exec python /app/server.py
